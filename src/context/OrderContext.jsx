@@ -240,7 +240,7 @@ export const OrderProvider = ({ children }) => {
 
                 const { data: dayData, error: dayError } = await supabase
                     .from('sales')
-                    .select('id, created_at, total, total_amount, items, payment_method, table_id, ticket_number, discount_amount, is_invitation, diners, customer_info')
+                    .select('*')
                     .gte('created_at', start.toISOString())
                     .lt('created_at', end.toISOString())
                     .order('created_at', { ascending: false });
@@ -251,15 +251,22 @@ export const OrderProvider = ({ children }) => {
                     // Don't break, try next day
                 } else if (dayData && dayData.length > 0) {
                     const mapped = dayData.map(s => {
-                        const isDrinks = isDrinksOnlySale(s);
+                        const parsedItems = typeof s.items === 'string'
+                            ? (s.items.startsWith('[') ? JSON.parse(s.items) : [])
+                            : (Array.isArray(s.items) ? s.items : []);
+                        const tipFromItems = parsedItems
+                            .filter(it => it && (it.isTip || it.id === 'tip-record'))
+                            .reduce((sum, it) => sum + ((parseFloat(it.price) || 0) * (parseFloat(it.quantity) || 1)), 0);
+                        const isDrinks = isDrinksOnlySale({ ...s, items: parsedItems });
                         const dinersVal = isDrinks ? 0 : (s.diners === 0 || s.diners === '0' ? 0 : (parseInt(s.diners) || 1));
                         return {
                             ...s,
                             date: new Date(s.created_at),
                             total: parseFloat(s.total || s.total_amount || 0),
-                            items: typeof s.items === 'string' ? (s.items.startsWith('[') ? JSON.parse(s.items) : []) : (s.items || []),
+                            items: parsedItems,
                             paymentMethod: s.payment_method || s.paymentMethod || 'Efectivo',
                             tableId: s.table_id || s.tableId,
+                            card_tips: parseFloat(s.card_tips) || tipFromItems || 0,
                             diners: dinersVal,
                             isDrinksOnly: isDrinks,
                             orderType: isDrinks ? 'drinks' : 'dining'
@@ -272,10 +279,12 @@ export const OrderProvider = ({ children }) => {
             // Sync result
             if (allCloudSales.length > 0) {
                 setSalesHistory(prev => {
-                    // Merge cloud with local, avoiding duplicates by ID
-                    const localIds = new Set(prev.map(s => s.id));
-                    const newFromCloud = allCloudSales.filter(s => !localIds.has(s.id));
-                    const updated = [...newFromCloud, ...prev].sort((a, b) => b.date - a.date).slice(0, 1500);
+                    // Merge cloud with local, updating existing IDs and keeping offline/older local records
+                    const cloudIds = new Set(allCloudSales.map(s => s.id));
+                    const localOnly = prev.filter(s => !cloudIds.has(s.id));
+                    const updated = [...allCloudSales, ...localOnly]
+                        .sort((a, b) => new Date(b.date) - new Date(a.date))
+                        .slice(0, 1500);
                     
                     // Persist to local storage
                     safeSetItem('manalu_sales_history_local', JSON.stringify(updated));
