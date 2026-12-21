@@ -220,14 +220,14 @@ export const OrderProvider = ({ children }) => {
     const syncWithCloud = async () => {
         if (syncStatus.isSyncing) return;
         setLoadingState(true);
-        setSyncStatus(prev => ({ ...prev, isSyncing: true, progress: 0, totalSteps: 7 }));
+        setSyncStatus(prev => ({ ...prev, isSyncing: true, progress: 0, totalSteps: 14 }));
         
         try {
-            // 1. Fetch Sales in Chunks (Last 7 Days)
+            // 1. Fetch Sales in Chunks (Last 14 Days so two full weekends of services are always accessible)
             let allCloudSales = [];
             let syncError = null;
 
-            for (let i = 0; i < 7; i++) {
+            for (let i = 0; i < 14; i++) {
                 setSyncStatus(prev => ({ ...prev, progress: i + 1 }));
                 
                 const start = new Date();
@@ -275,7 +275,7 @@ export const OrderProvider = ({ children }) => {
                     // Merge cloud with local, avoiding duplicates by ID
                     const localIds = new Set(prev.map(s => s.id));
                     const newFromCloud = allCloudSales.filter(s => !localIds.has(s.id));
-                    const updated = [...newFromCloud, ...prev].sort((a, b) => b.date - a.date).slice(0, 500);
+                    const updated = [...newFromCloud, ...prev].sort((a, b) => b.date - a.date).slice(0, 1500);
                     
                     // Persist to local storage
                     safeSetItem('manalu_sales_history_local', JSON.stringify(updated));
@@ -1191,6 +1191,36 @@ export const OrderProvider = ({ children }) => {
             let ticketNumber1 = null;
             let ticketNumber2 = null;
 
+            const insertSaleWithTimeout = async (record) => {
+                const runInsert = (rec) => Promise.race([
+                    supabase.from('sales').insert([rec]).select(),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error("Tiempo de espera agotado al registrar pago mixto")), 10000))
+                ]);
+                let { data, error } = await runInsert(record);
+                if (error && (error.message.includes('card_tips') || error.message.includes('customer_info') || error.message.includes('ticket_number') || error.message.includes('diners') || error.message.includes('column')) && (error.message.includes('does not exist') || error.message.includes('schema cache'))) {
+                    const retryRec = { ...record };
+                    delete retryRec.card_tips;
+                    delete retryRec.customer_info;
+                    delete retryRec.ticket_number;
+                    delete retryRec.diners;
+                    const retryRes = await runInsert(retryRec);
+                    data = retryRes.data;
+                    error = retryRes.error;
+                }
+                if (error) throw new Error(error.message);
+                return data;
+            };
+
+            const mixedSecondaryItems = [{
+                id: 'mixed-payment-part',
+                uniqueId: `mixed-card-${Date.now()}`,
+                name: 'PAGO MIXTO (PARTE TARJETA)',
+                price: 0,
+                quantity: 1,
+                category: 'Pagos',
+                isNote: true
+            }];
+
             // 1. Efectivo part
             if (cashVal > 0) {
                 ticketNumber1 = await incrementTicketNumber();
@@ -1205,16 +1235,7 @@ export const OrderProvider = ({ children }) => {
                     diners
                 };
 
-                let { data: cashData, error: cashError } = await supabase.from('sales').insert([cashRecord]).select();
-                if (cashError && (cashError.message.includes('card_tips') || cashError.message.includes('customer_info') || cashError.message.includes('ticket_number') || cashError.message.includes('diners') || cashError.message.includes('column'))) {
-                    const retryCash = { ...cashRecord };
-                    delete retryCash.card_tips;
-                    delete retryCash.customer_info;
-                    delete retryCash.ticket_number;
-                    delete retryCash.diners;
-                    const { data: retryData } = await supabase.from('sales').insert([retryCash]).select();
-                    cashData = retryData;
-                }
+                const cashData = await insertSaleWithTimeout(cashRecord);
 
                 if (cashData && cashData.length > 0) {
                     const s = {
@@ -1231,59 +1252,27 @@ export const OrderProvider = ({ children }) => {
                         orderType: isDrinks ? 'drinks' : 'dining'
                     };
                     salesCreated.push(s);
-                } else {
-                    const offlineCash = {
-                        id: `offline-${Date.now()}-cash`,
-                        total: cashVal,
-                        payment_method: 'Efectivo',
-                        items: JSON.stringify(finalBill),
-                        table_id: tableId,
-                        ticket_number: ticketNumber1,
-                        customer_info: JSON.stringify(customerPayload),
-                        card_tips: 0,
-                        diners,
-                        isDrinksOnly: isDrinks,
-                        orderType: isDrinks ? 'drinks' : 'dining',
-                        created_at: new Date().toISOString(),
-                        isOffline: true
-                    };
-                    setOfflineSales(prev => [...prev, offlineCash]);
-                    salesCreated.push({
-                        ...offlineCash,
-                        date: new Date(),
-                        paymentMethod: 'Efectivo',
-                        tableId,
-                        items: finalBill,
-                        isDrinksOnly: isDrinks,
-                        orderType: isDrinks ? 'drinks' : 'dining'
-                    });
                 }
             }
 
-            // 2. Tarjeta part
+            // 2. Tarjeta part (avoid duplicating diners/items if cash part already recorded them)
             if (cardVal > 0) {
+                const isSecondaryPart = cashVal > 0;
+                const cardItems = isSecondaryPart ? mixedSecondaryItems : finalBill;
+                const cardDiners = isSecondaryPart ? 0 : diners;
                 ticketNumber2 = await incrementTicketNumber();
                 const cardRecord = {
                     total: cardVal,
                     payment_method: 'Tarjeta',
-                    items: JSON.stringify(finalBill),
+                    items: JSON.stringify(cardItems),
                     table_id: tableId,
                     ticket_number: ticketNumber2,
-                    customer_info: JSON.stringify(customerPayload),
+                    customer_info: JSON.stringify({ ...customerPayload, isMixedSecondaryPart: isSecondaryPart }),
                     card_tips: cardTips,
-                    diners
+                    diners: cardDiners
                 };
 
-                let { data: cardData, error: cardError } = await supabase.from('sales').insert([cardRecord]).select();
-                if (cardError && (cardError.message.includes('card_tips') || cardError.message.includes('customer_info') || cardError.message.includes('ticket_number') || cardError.message.includes('diners') || cardError.message.includes('column'))) {
-                    const retryCard = { ...cardRecord };
-                    delete retryCard.card_tips;
-                    delete retryCard.customer_info;
-                    delete retryCard.ticket_number;
-                    delete retryCard.diners;
-                    const { data: retryData } = await supabase.from('sales').insert([retryCard]).select();
-                    cardData = retryData;
-                }
+                const cardData = await insertSaleWithTimeout(cardRecord);
 
                 if (cardData && cardData.length > 0) {
                     const s = {
@@ -1295,43 +1284,17 @@ export const OrderProvider = ({ children }) => {
                         tableId,
                         ticket_number: cardData[0].ticket_number || ticketNumber2,
                         card_tips: cardTips,
-                        diners: cardData[0].diners !== undefined && cardData[0].diners !== null ? parseInt(cardData[0].diners) : diners,
+                        diners: cardDiners,
                         isDrinksOnly: isDrinks,
                         orderType: isDrinks ? 'drinks' : 'dining'
                     };
                     salesCreated.push(s);
-                } else {
-                    const offlineCard = {
-                        id: `offline-${Date.now()}-card`,
-                        total: cardVal,
-                        payment_method: 'Tarjeta',
-                        items: JSON.stringify(finalBill),
-                        table_id: tableId,
-                        ticket_number: ticketNumber2,
-                        customer_info: JSON.stringify(customerPayload),
-                        card_tips: cardTips,
-                        diners,
-                        isDrinksOnly: isDrinks,
-                        orderType: isDrinks ? 'drinks' : 'dining',
-                        created_at: new Date().toISOString(),
-                        isOffline: true
-                    };
-                    setOfflineSales(prev => [...prev, offlineCard]);
-                    salesCreated.push({
-                        ...offlineCard,
-                        date: new Date(),
-                        paymentMethod: 'Tarjeta',
-                        tableId,
-                        items: finalBill,
-                        isDrinksOnly: isDrinks,
-                        orderType: isDrinks ? 'drinks' : 'dining'
-                    });
                 }
             }
 
             if (salesCreated.length > 0) {
                 setSalesHistory(prev => {
-                    const updated = [...salesCreated, ...prev].slice(0, 500);
+                    const updated = [...salesCreated, ...prev].slice(0, 1500);
                     safeSetItem('manalu_sales_history_local', JSON.stringify(updated));
                     return updated;
                 });
@@ -1382,8 +1345,113 @@ export const OrderProvider = ({ children }) => {
                 sales: salesCreated
             };
         } catch (err) {
-            console.error("Error in closeTableMixed:", err);
-            throw err;
+            console.error("DEBUG - closeTableMixed Failure. Falling back to OFFLINE mode:", err);
+
+            const rawBill = tableBills[tableId] || [];
+            const rawDraft = tableOrders[tableId] || [];
+            const combinedBill = [...rawBill];
+            rawDraft.forEach(draftItem => {
+                const cleanItem = stripItem(draftItem);
+                const existing = combinedBill.find(b => b.id === cleanItem.id && !b.isModified && !cleanItem.isModified);
+                if (existing) existing.quantity += cleanItem.quantity;
+                else combinedBill.push(cleanItem);
+            });
+            const finalBill = combinedBill.filter(i => i.id !== 'payment-credit' && i.category !== 'Pagos');
+            const cardTips = parseFloat(tips) || 0;
+            const tableObj = tables.find(t => t.id === tableId);
+            const isDrinks = isDrinksOnlyTable(tableObj);
+            const diners = isDrinks ? 0 : (tableObj ? (parseInt(tableObj.diners) || 1) : 1);
+            const customerPayload = {
+                ...(customerData || {}),
+                isDrinksOnly: isDrinks,
+                orderType: isDrinks ? 'drinks' : 'dining',
+                tableName: tableObj?.name || 'Mesa'
+            };
+            const cashVal = parseFloat(cashAmount) || 0;
+            const cardVal = parseFloat(cardAmount) || 0;
+            let localTicketSeq = restaurantInfo.last_ticket_number || 0;
+            const offlineSalesCreated = [];
+
+            const mixedSecondaryItems = [{
+                id: 'mixed-payment-part',
+                uniqueId: `mixed-card-${Date.now()}`,
+                name: 'PAGO MIXTO (PARTE TARJETA)',
+                price: 0,
+                quantity: 1,
+                category: 'Pagos',
+                isNote: true
+            }];
+
+            if (cashVal > 0) {
+                localTicketSeq += 1;
+                offlineSalesCreated.push({
+                    id: `offline-${Date.now()}-cash`,
+                    total: cashVal,
+                    payment_method: 'Efectivo',
+                    paymentMethod: 'Efectivo',
+                    items: finalBill,
+                    table_id: tableId,
+                    tableId,
+                    ticket_number: localTicketSeq,
+                    customer_info: JSON.stringify(customerPayload),
+                    card_tips: 0,
+                    diners,
+                    isDrinksOnly: isDrinks,
+                    orderType: isDrinks ? 'drinks' : 'dining',
+                    created_at: new Date().toISOString(),
+                    date: new Date(),
+                    isOffline: true
+                });
+            }
+
+            if (cardVal > 0) {
+                const isSecondaryPart = cashVal > 0;
+                localTicketSeq += 1;
+                offlineSalesCreated.push({
+                    id: `offline-${Date.now()}-card`,
+                    total: cardVal,
+                    payment_method: 'Tarjeta',
+                    paymentMethod: 'Tarjeta',
+                    items: isSecondaryPart ? mixedSecondaryItems : finalBill,
+                    table_id: tableId,
+                    tableId,
+                    ticket_number: localTicketSeq,
+                    customer_info: JSON.stringify({ ...customerPayload, isMixedSecondaryPart: isSecondaryPart }),
+                    card_tips: cardTips,
+                    diners: isSecondaryPart ? 0 : diners,
+                    isDrinksOnly: isDrinks,
+                    orderType: isDrinks ? 'drinks' : 'dining',
+                    created_at: new Date().toISOString(),
+                    date: new Date(),
+                    isOffline: true
+                });
+            }
+
+            if (offlineSalesCreated.length > 0) {
+                updateLocalTicketNumber(localTicketSeq);
+                setOfflineSales(prev => [...prev, ...offlineSalesCreated.map(s => ({ ...s, items: JSON.stringify(s.items) }))]);
+                setSalesHistory(prev => {
+                    const updated = [...offlineSalesCreated, ...prev].slice(0, 1500);
+                    safeSetItem('manalu_sales_history_local', JSON.stringify(updated));
+                    return updated;
+                });
+            }
+
+            setTableOrders(prev => { const next = { ...prev }; delete next[tableId]; return next; });
+            setTableBills(prev => { const next = { ...prev }; delete next[tableId]; return next; });
+            setTablePaidAmounts(prev => { const next = { ...prev }; delete next[tableId]; return next; });
+            setTables(prev => prev.filter(t => t.id !== tableId));
+            if (currentTable && currentTable.id === tableId) setCurrentTable(null);
+            if (tableObj) setKitchenOrders(prev => prev.filter(ko => ko.table !== tableObj.name));
+
+            const ticketDisplay = offlineSalesCreated.map(s => s.ticket_number).join(' / ') || 'MIXTO';
+            alert(`⚠️ PAGO MIXTO REGISTRADO SIN CONEXIÓN (OFFLINE) ⚠️\n\nTickets Nº ${ticketDisplay} guardados localmente.\nSe subirán automáticamente cuando vuelva la conexión.`);
+
+            return {
+                success: true,
+                ticket_number: ticketDisplay,
+                sales: offlineSalesCreated
+            };
         } finally {
             delete checkoutInProgress.current[tableId];
         }
@@ -1412,6 +1480,36 @@ export const OrderProvider = ({ children }) => {
                 tableName: tableObj?.name || 'Mesa'
             };
 
+            const insertPartialWithTimeout = async (record) => {
+                const runInsert = (rec) => Promise.race([
+                    supabase.from('sales').insert([rec]).select(),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error("Tiempo de espera agotado al registrar pago parcial")), 10000))
+                ]);
+                let { data, error } = await runInsert(record);
+                if (error && (error.message.includes('card_tips') || error.message.includes('customer_info') || error.message.includes('ticket_number') || error.message.includes('diners') || error.message.includes('column')) && (error.message.includes('does not exist') || error.message.includes('schema cache'))) {
+                    const retryRec = { ...record };
+                    delete retryRec.card_tips;
+                    delete retryRec.customer_info;
+                    delete retryRec.ticket_number;
+                    delete retryRec.diners;
+                    const retryRes = await runInsert(retryRec);
+                    data = retryRes.data;
+                    error = retryRes.error;
+                }
+                if (error) throw new Error(error.message);
+                return data;
+            };
+
+            const mixedSecondaryItems = [{
+                id: 'mixed-payment-part',
+                uniqueId: `mixed-card-${Date.now()}`,
+                name: 'PAGO MIXTO (PARTE TARJETA)',
+                price: 0,
+                quantity: 1,
+                category: 'Pagos',
+                isNote: true
+            }];
+
             if (paymentMethod === 'Mixto' && mixedDetails) {
                 const cashVal = parseFloat(mixedDetails.cashAmount) || 0;
                 const cardVal = parseFloat(mixedDetails.cardAmount) || 0;
@@ -1430,16 +1528,7 @@ export const OrderProvider = ({ children }) => {
                         diners
                     };
 
-                    let { data: cashData, error: cashErr } = await supabase.from('sales').insert([cashRecord]).select();
-                    if (cashErr && (cashErr.message.includes('card_tips') || cashErr.message.includes('customer_info') || cashErr.message.includes('ticket_number') || cashErr.message.includes('diners') || cashErr.message.includes('column'))) {
-                        const retryCash = { ...cashRecord };
-                        delete retryCash.card_tips;
-                        delete retryCash.customer_info;
-                        delete retryCash.ticket_number;
-                        delete retryCash.diners;
-                        const { data: retryData } = await supabase.from('sales').insert([retryCash]).select();
-                        cashData = retryData;
-                    }
+                    const cashData = await insertPartialWithTimeout(cashRecord);
 
                     if (cashData && cashData.length > 0) {
                         salesCreated.push({
@@ -1459,40 +1548,34 @@ export const OrderProvider = ({ children }) => {
 
                 // 2. Tarjeta part
                 if (cardVal > 0) {
+                    const isSecondaryPart = cashVal > 0;
+                    const cardItems = isSecondaryPart ? mixedSecondaryItems : partialItems;
+                    const cardDiners = isSecondaryPart ? 0 : diners;
                     ticketNumber2 = await incrementTicketNumber();
                     const cardRecord = {
                         total: cardVal,
                         payment_method: 'Tarjeta',
-                        items: JSON.stringify(partialItems),
+                        items: JSON.stringify(cardItems),
                         table_id: tableId,
                         ticket_number: ticketNumber2,
-                        customer_info: JSON.stringify(customerPayload),
+                        customer_info: JSON.stringify({ ...customerPayload, isMixedSecondaryPart: isSecondaryPart }),
                         card_tips: cardTips,
-                        diners
+                        diners: cardDiners
                     };
 
-                    let { data: cardData, error: cardErr } = await supabase.from('sales').insert([cardRecord]).select();
-                    if (cardErr && (cardErr.message.includes('card_tips') || cardErr.message.includes('customer_info') || cardErr.message.includes('ticket_number') || cardErr.message.includes('diners') || cardErr.message.includes('column'))) {
-                        const retryCard = { ...cardRecord };
-                        delete retryCard.card_tips;
-                        delete retryCard.customer_info;
-                        delete retryCard.ticket_number;
-                        delete retryCard.diners;
-                        const { data: retryData } = await supabase.from('sales').insert([retryCard]).select();
-                        cardData = retryData;
-                    }
+                    const cardData = await insertPartialWithTimeout(cardRecord);
 
                     if (cardData && cardData.length > 0) {
                         salesCreated.push({
                             ...cardData[0],
                             date: new Date(cardData[0].created_at),
                             total: parseFloat(cardData[0].total),
-                            items: partialItems,
+                            items: cardItems,
                             paymentMethod: 'Tarjeta',
                             tableId,
                             ticket_number: cardData[0].ticket_number || ticketNumber2,
                             card_tips: cardTips,
-                            diners,
+                            diners: cardDiners,
                             isDrinksOnly: isDrinks,
                             orderType: isDrinks ? 'drinks' : 'dining'
                         });
@@ -1513,16 +1596,7 @@ export const OrderProvider = ({ children }) => {
                     diners
                 };
 
-                let { data, error } = await supabase.from('sales').insert([saleRecord]).select();
-                if (error && (error.message.includes('card_tips') || error.message.includes('customer_info') || error.message.includes('ticket_number') || error.message.includes('diners') || error.message.includes('column'))) {
-                    const retryRecord = { ...saleRecord };
-                    delete retryRecord.card_tips;
-                    delete retryRecord.customer_info;
-                    delete retryRecord.ticket_number;
-                    delete retryRecord.diners;
-                    const { data: retryData } = await supabase.from('sales').insert([retryRecord]).select();
-                    data = retryData;
-                }
+                const data = await insertPartialWithTimeout(saleRecord);
 
                 if (data && data.length > 0) {
                     salesCreated.push({
@@ -1552,11 +1626,11 @@ export const OrderProvider = ({ children }) => {
                     }
                     return item;
                 }).filter(item => item.quantity > 0);
-                const remaining = calculateOrderTotal(nextBill);
+                const remaining = Math.max(0, calculateOrderTotal(nextBill) - (tablePaidAmounts[tableId] || 0));
 
                 // Update bill: deduct paid quantities
                 setTableBills(prev => {
-                    if (nextBill.length === 0) {
+                    if (nextBill.length === 0 || remaining <= 0.01) {
                         updateTableStatus(tableId, 'free');
                         if (currentTable && currentTable.id === tableId) setCurrentTable(null);
                         setTablePaidAmounts(prevPa => {
@@ -1589,6 +1663,19 @@ export const OrderProvider = ({ children }) => {
                 const rawTotal = calculateOrderTotal(partialItems);
                 const discountAmount = isInvitation ? rawTotal : (rawTotal * (parseFloat(discountPercent) || 0) / 100);
                 const total = Math.max(0, rawTotal - discountAmount);
+                const tableObj = tables.find(t => t.id === tableId);
+                const isDrinks = isDrinksOnlyTable(tableObj);
+                const diners = isDrinks ? 0 : (tableObj ? (parseInt(tableObj.diners) || 1) : 1);
+                let localSeq = restaurantInfo.last_ticket_number || 0;
+                const mixedSecondaryItems = [{
+                    id: 'mixed-payment-part',
+                    uniqueId: `mixed-card-${Date.now()}`,
+                    name: 'PAGO MIXTO (PARTE TARJETA)',
+                    price: 0,
+                    quantity: 1,
+                    category: 'Pagos',
+                    isNote: true
+                }];
 
                 const offlineSalesList = [];
                 if (paymentMethod === 'Mixto' && mixedDetails) {
@@ -1596,8 +1683,7 @@ export const OrderProvider = ({ children }) => {
                     const cardVal = parseFloat(mixedDetails.cardAmount) || 0;
 
                     if (cashVal > 0) {
-                        const nextLocalTicketNumber = (restaurantInfo.last_ticket_number || 0) + 1;
-                        updateLocalTicketNumber(nextLocalTicketNumber);
+                        localSeq += 1;
                         offlineSalesList.push({
                             id: `offline-${Date.now()}-cash`,
                             total: cashVal,
@@ -1606,34 +1692,39 @@ export const OrderProvider = ({ children }) => {
                             items: partialItems,
                             table_id: tableId,
                             tableId,
-                            ticket_number: nextLocalTicketNumber,
+                            ticket_number: localSeq,
                             card_tips: 0,
+                            diners,
+                            isDrinksOnly: isDrinks,
+                            orderType: isDrinks ? 'drinks' : 'dining',
                             created_at: new Date().toISOString(),
                             date: new Date(),
                             isOffline: true
                         });
                     }
                     if (cardVal > 0) {
-                        const nextLocalTicketNumber = (restaurantInfo.last_ticket_number || 0) + 1;
-                        updateLocalTicketNumber(nextLocalTicketNumber);
+                        const isSecondaryPart = cashVal > 0;
+                        localSeq += 1;
                         offlineSalesList.push({
                             id: `offline-${Date.now()}-card`,
                             total: cardVal,
                             payment_method: 'Tarjeta',
                             paymentMethod: 'Tarjeta',
-                            items: partialItems,
+                            items: isSecondaryPart ? mixedSecondaryItems : partialItems,
                             table_id: tableId,
                             tableId,
-                            ticket_number: nextLocalTicketNumber,
+                            ticket_number: localSeq,
                             card_tips: cardTips,
+                            diners: isSecondaryPart ? 0 : diners,
+                            isDrinksOnly: isDrinks,
+                            orderType: isDrinks ? 'drinks' : 'dining',
                             created_at: new Date().toISOString(),
                             date: new Date(),
                             isOffline: true
                         });
                     }
                 } else {
-                    const nextLocalTicketNumber = (restaurantInfo.last_ticket_number || 0) + 1;
-                    updateLocalTicketNumber(nextLocalTicketNumber);
+                    localSeq += 1;
                     offlineSalesList.push({
                         id: `offline-${Date.now()}`,
                         total,
@@ -1642,14 +1733,18 @@ export const OrderProvider = ({ children }) => {
                         items: partialItems,
                         table_id: tableId,
                         tableId,
-                        ticket_number: nextLocalTicketNumber,
+                        ticket_number: localSeq,
                         card_tips: cardTips,
+                        diners,
+                        isDrinksOnly: isDrinks,
+                        orderType: isDrinks ? 'drinks' : 'dining',
                         created_at: new Date().toISOString(),
                         date: new Date(),
                         isOffline: true
                     });
                 }
 
+                updateLocalTicketNumber(localSeq);
                 setOfflineSales(prev => [...prev, ...offlineSalesList.map(s => ({ ...s, items: JSON.stringify(s.items) }))]);
                 setSalesHistory(prev => [...offlineSalesList, ...prev]);
 
@@ -1661,10 +1756,10 @@ export const OrderProvider = ({ children }) => {
                     }
                     return item;
                 }).filter(item => item.quantity > 0);
-                const remaining = calculateOrderTotal(nextBill);
+                const remaining = Math.max(0, calculateOrderTotal(nextBill) - (tablePaidAmounts[tableId] || 0));
 
                 setTableBills(prev => {
-                    if (nextBill.length === 0) {
+                    if (nextBill.length === 0 || remaining <= 0.01) {
                         updateTableStatus(tableId, 'free');
                         if (currentTable && currentTable.id === tableId) setCurrentTable(null);
                         setTablePaidAmounts(prevPa => {
@@ -1672,7 +1767,6 @@ export const OrderProvider = ({ children }) => {
                             delete nextPa[tableId];
                             return nextPa;
                         });
-                        const tableObj = tables.find(t => t.id === tableId);
                         if (tableObj) {
                             setKitchenOrders(prevKo => prevKo.filter(ko => ko.table !== tableObj.name));
                         }
@@ -1725,6 +1819,36 @@ export const OrderProvider = ({ children }) => {
                 tableName: tableObj?.name || 'Mesa'
             };
 
+            const insertValuePartialWithTimeout = async (record) => {
+                const runInsert = (rec) => Promise.race([
+                    supabase.from('sales').insert([rec]).select(),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error("Tiempo de espera agotado al registrar pago parcial")), 10000))
+                ]);
+                let { data, error } = await runInsert(record);
+                if (error && (error.message.includes('card_tips') || error.message.includes('customer_info') || error.message.includes('ticket_number') || error.message.includes('diners') || error.message.includes('column')) && (error.message.includes('does not exist') || error.message.includes('schema cache'))) {
+                    const retryRec = { ...record };
+                    delete retryRec.card_tips;
+                    delete retryRec.customer_info;
+                    delete retryRec.ticket_number;
+                    delete retryRec.diners;
+                    const retryRes = await runInsert(retryRec);
+                    data = retryRes.data;
+                    error = retryRes.error;
+                }
+                if (error) throw new Error(error.message);
+                return data;
+            };
+
+            const mixedSecondaryItems = [{
+                id: 'mixed-payment-part',
+                uniqueId: `mixed-card-${Date.now()}`,
+                name: 'PAGO MIXTO (PARTE TARJETA)',
+                price: 0,
+                quantity: 1,
+                category: 'Pagos',
+                isNote: true
+            }];
+
             if (paymentMethod === 'Mixto' && mixedDetails) {
                 const cashVal = parseFloat(mixedDetails.cashAmount) || 0;
                 const cardVal = parseFloat(mixedDetails.cardAmount) || 0;
@@ -1741,16 +1865,7 @@ export const OrderProvider = ({ children }) => {
                         card_tips: 0,
                         diners
                     };
-                    let { data: cashData, error: cashErr } = await supabase.from('sales').insert([cashRecord]).select();
-                    if (cashErr && (cashErr.message.includes('card_tips') || cashErr.message.includes('customer_info') || cashErr.message.includes('ticket_number') || cashErr.message.includes('diners') || cashErr.message.includes('column'))) {
-                        const retryCash = { ...cashRecord };
-                        delete retryCash.card_tips;
-                        delete retryCash.customer_info;
-                        delete retryCash.ticket_number;
-                        delete retryCash.diners;
-                        const { data: retryData } = await supabase.from('sales').insert([retryCash]).select();
-                        cashData = retryData;
-                    }
+                    const cashData = await insertValuePartialWithTimeout(cashRecord);
                     if (cashData && cashData.length > 0) {
                         salesCreated.push({
                             ...cashData[0],
@@ -1768,38 +1883,32 @@ export const OrderProvider = ({ children }) => {
                 }
 
                 if (cardVal > 0) {
+                    const isSecondaryPart = cashVal > 0;
+                    const cardItems = isSecondaryPart ? mixedSecondaryItems : itemsToPay;
+                    const cardDiners = isSecondaryPart ? 0 : diners;
                     ticketNumber2 = await incrementTicketNumber();
                     const cardRecord = {
                         total: cardVal,
                         payment_method: 'Tarjeta',
-                        items: JSON.stringify(itemsToPay),
+                        items: JSON.stringify(cardItems),
                         table_id: tableId,
                         ticket_number: ticketNumber2,
-                        customer_info: JSON.stringify(customerPayload),
+                        customer_info: JSON.stringify({ ...customerPayload, isMixedSecondaryPart: isSecondaryPart }),
                         card_tips: cardTips,
-                        diners
+                        diners: cardDiners
                     };
-                    let { data: cardData, error: cardErr } = await supabase.from('sales').insert([cardRecord]).select();
-                    if (cardErr && (cardErr.message.includes('card_tips') || cardErr.message.includes('customer_info') || cardErr.message.includes('ticket_number') || cardErr.message.includes('diners') || cardErr.message.includes('column'))) {
-                        const retryCard = { ...cardRecord };
-                        delete retryCard.card_tips;
-                        delete retryCard.customer_info;
-                        delete retryCard.ticket_number;
-                        delete retryCard.diners;
-                        const { data: retryData } = await supabase.from('sales').insert([retryCard]).select();
-                        cardData = retryData;
-                    }
+                    const cardData = await insertValuePartialWithTimeout(cardRecord);
                     if (cardData && cardData.length > 0) {
                         salesCreated.push({
                             ...cardData[0],
                             date: new Date(cardData[0].created_at),
                             total: parseFloat(cardData[0].total),
-                            items: itemsToPay,
+                            items: cardItems,
                             paymentMethod: 'Tarjeta',
                             tableId,
                             ticket_number: cardData[0].ticket_number || ticketNumber2,
                             card_tips: cardTips,
-                            diners,
+                            diners: cardDiners,
                             isDrinksOnly: isDrinks,
                             orderType: isDrinks ? 'drinks' : 'dining'
                         });
@@ -1818,16 +1927,7 @@ export const OrderProvider = ({ children }) => {
                     card_tips: cardTips,
                     diners
                 };
-                let { data, error } = await supabase.from('sales').insert([saleRecord]).select();
-                if (error && (error.message.includes('card_tips') || error.message.includes('customer_info') || error.message.includes('ticket_number') || error.message.includes('diners') || error.message.includes('column'))) {
-                    const retryRecord = { ...saleRecord };
-                    delete retryRecord.card_tips;
-                    delete retryRecord.customer_info;
-                    delete retryRecord.ticket_number;
-                    delete retryRecord.diners;
-                    const { data: retryData } = await supabase.from('sales').insert([retryRecord]).select();
-                    data = retryData;
-                }
+                const data = await insertValuePartialWithTimeout(saleRecord);
                 if (data && data.length > 0) {
                     salesCreated.push({
                         ...data[0],
@@ -1908,14 +2008,27 @@ export const OrderProvider = ({ children }) => {
             const discountAmount = isInvitation ? amount : (amount * (parseFloat(discountPercent) || 0) / 100);
             const finalToPay = Math.max(0, amount - discountAmount);
 
+            const tableObjOffline = tables.find(t => t.id === tableId);
+            const isDrinksOffline = isDrinksOnlyTable(tableObjOffline);
+            const dinersOffline = isDrinksOffline ? 0 : (tableObjOffline ? (parseInt(tableObjOffline.diners) || 1) : 1);
+            let localSeq = restaurantInfo.last_ticket_number || 0;
+            const mixedSecondaryItemsOffline = [{
+                id: 'mixed-payment-part',
+                uniqueId: `mixed-card-${Date.now()}`,
+                name: 'PAGO MIXTO (PARTE TARJETA)',
+                price: 0,
+                quantity: 1,
+                category: 'Pagos',
+                isNote: true
+            }];
+
             const offlineSalesList = [];
             if (paymentMethod === 'Mixto' && mixedDetails) {
                 const cashVal = parseFloat(mixedDetails.cashAmount) || 0;
                 const cardVal = parseFloat(mixedDetails.cardAmount) || 0;
 
                 if (cashVal > 0) {
-                    const nextLocalTicketNumber = (restaurantInfo.last_ticket_number || 0) + 1;
-                    updateLocalTicketNumber(nextLocalTicketNumber);
+                    localSeq += 1;
                     offlineSalesList.push({
                         id: `offline-${Date.now()}-cash`,
                         total: cashVal,
@@ -1924,36 +2037,41 @@ export const OrderProvider = ({ children }) => {
                         items: itemsToPay,
                         table_id: tableId,
                         tableId,
-                        ticket_number: nextLocalTicketNumber,
+                        ticket_number: localSeq,
                         customer_info: customerData ? JSON.stringify(customerData) : null,
                         card_tips: 0,
+                        diners: dinersOffline,
+                        isDrinksOnly: isDrinksOffline,
+                        orderType: isDrinksOffline ? 'drinks' : 'dining',
                         created_at: new Date().toISOString(),
                         date: new Date(),
                         isOffline: true
                     });
                 }
                 if (cardVal > 0) {
-                    const nextLocalTicketNumber = (restaurantInfo.last_ticket_number || 0) + 1;
-                    updateLocalTicketNumber(nextLocalTicketNumber);
+                    const isSecondaryPart = cashVal > 0;
+                    localSeq += 1;
                     offlineSalesList.push({
                         id: `offline-${Date.now()}-card`,
                         total: cardVal,
                         payment_method: 'Tarjeta',
                         paymentMethod: 'Tarjeta',
-                        items: itemsToPay,
+                        items: isSecondaryPart ? mixedSecondaryItemsOffline : itemsToPay,
                         table_id: tableId,
                         tableId,
-                        ticket_number: nextLocalTicketNumber,
+                        ticket_number: localSeq,
                         customer_info: customerData ? JSON.stringify(customerData) : null,
                         card_tips: cardTips,
+                        diners: isSecondaryPart ? 0 : dinersOffline,
+                        isDrinksOnly: isDrinksOffline,
+                        orderType: isDrinksOffline ? 'drinks' : 'dining',
                         created_at: new Date().toISOString(),
                         date: new Date(),
                         isOffline: true
                     });
                 }
             } else {
-                const nextLocalTicketNumber = (restaurantInfo.last_ticket_number || 0) + 1;
-                updateLocalTicketNumber(nextLocalTicketNumber);
+                localSeq += 1;
                 offlineSalesList.push({
                     id: `offline-${Date.now()}`,
                     total: finalToPay,
@@ -1962,15 +2080,19 @@ export const OrderProvider = ({ children }) => {
                     items: itemsToPay,
                     table_id: tableId,
                     tableId,
-                    ticket_number: nextLocalTicketNumber,
+                    ticket_number: localSeq,
                     customer_info: customerData ? JSON.stringify(customerData) : null,
                     card_tips: cardTips,
+                    diners: dinersOffline,
+                    isDrinksOnly: isDrinksOffline,
+                    orderType: isDrinksOffline ? 'drinks' : 'dining',
                     created_at: new Date().toISOString(),
                     date: new Date(),
                     isOffline: true
                 });
             }
 
+            updateLocalTicketNumber(localSeq);
             setOfflineSales(prev => [...prev, ...offlineSalesList.map(s => ({ ...s, items: JSON.stringify(s.items) }))]);
             setSalesHistory(prev => [...offlineSalesList, ...prev]);
 

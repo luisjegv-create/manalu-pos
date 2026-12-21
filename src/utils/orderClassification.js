@@ -14,15 +14,20 @@ export const isDrinksOnlySale = (sale) => {
 
     // 1. Explicit properties
     if (sale.isDrinksOnly === true || sale.orderType === 'drinks') return true;
-    if (sale.diners === 0 || sale.diners === '0') return true;
+    if (sale.isDrinksOnly === false || sale.orderType === 'dining') return false;
 
-    // 2. Customer info JSON check
+    // 2. Customer info JSON check (checked BEFORE diners === 0 so mixed secondary parts keep dining classification)
     if (sale.customer_info) {
         try {
             const parsed = typeof sale.customer_info === 'string' ? JSON.parse(sale.customer_info) : sale.customer_info;
-            if (parsed && (parsed.isDrinksOnly === true || parsed.orderType === 'drinks')) return true;
+            if (parsed) {
+                if (parsed.isDrinksOnly === true || parsed.orderType === 'drinks') return true;
+                if (parsed.isDrinksOnly === false || parsed.orderType === 'dining') return false;
+            }
         } catch (e) {}
     }
+
+    if (sale.diners === 0 || sale.diners === '0') return true;
 
     // 3. Fallback: analyse sold items
     const rawItems = sale.items;

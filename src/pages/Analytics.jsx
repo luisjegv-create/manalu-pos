@@ -24,7 +24,11 @@ import {
     X as CloseIcon,
     Calculator,
     Coins,
-    Plus
+    Plus,
+    Sun,
+    Moon,
+    Clock,
+    Zap
 } from 'lucide-react';
 import CashCalculator from '../components/CashCalculator';
 import { useOrder } from '../context/OrderContext';
@@ -59,14 +63,200 @@ const Analytics = () => {
     const { salesHistory, cashCloses, performCashClose, deleteSale, deleteCashClose, syncWithCloud, syncStatus } = useOrder();
     const { salesProducts, getProductCost, expenses, addExpense, deleteExpense, restaurantInfo } = useInventory();
 
+    const getLocalDateKey = useCallback((dateInput = new Date()) => {
+        const d = new Date(dateInput);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }, []);
+
     const [activeSection, setActiveSection] = useState('dashboard'); // dashboard | sales | menu | cash
     const [dateRange, setDateRange] = useState('today');
     const [salesTypeFilter, setSalesTypeFilter] = useState('all'); // 'all' | 'dining' | 'drinks'
-    const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
-    const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
+    const [startDate, setStartDate] = useState(() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    });
+    const [endDate, setEndDate] = useState(() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    });
     const [searchTerm, setSearchTerm] = useState('');
     const [startHour, setStartHour] = useState(0);
     const [endHour, setEndHour] = useState(23);
+
+    // Quick Service Review states (e.g. "Viernes Tarde", "Sábado Mañana")
+    const [serviceSplitHour, setServiceSplitHour] = useState(() => {
+        const saved = parseInt(localStorage.getItem('manalu_service_split_hour'), 10);
+        return !isNaN(saved) && saved >= 15 && saved <= 20 ? saved : 18;
+    });
+    const [selectedServiceDay, setSelectedServiceDay] = useState(() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    });
+    const [selectedServiceShift, setSelectedServiceShift] = useState(() => {
+        return new Date().getHours() >= 18 ? 'evening' : 'morning';
+    }); // 'morning' | 'evening' | 'full'
+
+    useEffect(() => {
+        localStorage.setItem('manalu_service_split_hour', String(serviceSplitHour));
+    }, [serviceSplitHour]);
+
+    const getServiceBounds = useCallback((dateStr, shift, splitHr = serviceSplitHour) => {
+        const [y, m, d] = (dateStr || getLocalDateKey()).split('-').map(Number);
+        const start = new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
+        const end = new Date(y, (m || 1) - 1, d || 1, 23, 59, 59, 999);
+
+        if (shift === 'morning') {
+            start.setHours(6, 0, 0, 0);
+            end.setHours(splitHr - 1, 59, 59, 999);
+        } else if (shift === 'evening') {
+            // Includes after-midnight sales up to 05:59 of the next day (hospitality night shift)
+            start.setHours(splitHr, 0, 0, 0);
+            end.setDate(end.getDate() + 1);
+            end.setHours(5, 59, 59, 999);
+        } else {
+            // Full hospitality day: 06:00 to 05:59 next morning
+            start.setHours(6, 0, 0, 0);
+            end.setDate(end.getDate() + 1);
+            end.setHours(5, 59, 59, 999);
+        }
+        return { start, end };
+    }, [serviceSplitHour, getLocalDateKey]);
+
+    const formatServiceDayLabel = useCallback((dateStr) => {
+        if (!dateStr) return '';
+        const [y, m, d] = dateStr.split('-').map(Number);
+        const dt = new Date(y, (m || 1) - 1, d || 1);
+        const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+        const fullDayNames = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+        const monthNames = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+        const todayKey = getLocalDateKey(new Date());
+        const yest = new Date();
+        yest.setDate(yest.getDate() - 1);
+        const yestKey = getLocalDateKey(yest);
+        return {
+            short: dateStr === todayKey ? `Hoy (${dayNames[dt.getDay()]} ${d})` : dateStr === yestKey ? `Ayer (${dayNames[dt.getDay()]} ${d})` : `${dayNames[dt.getDay()]} ${d}/${String(m).padStart(2, '0')}`,
+            full: `${fullDayNames[dt.getDay()]} ${d} ${monthNames[(m || 1) - 1]}`,
+            dayShort: `${dayNames[dt.getDay()]} ${d}`
+        };
+    }, [getLocalDateKey]);
+
+    const selectedServiceLabel = useMemo(() => {
+        const dayInfo = formatServiceDayLabel(selectedServiceDay);
+        const shiftName = selectedServiceShift === 'morning'
+            ? `Mañana / Comidas (06:00 - ${String(serviceSplitHour - 1).padStart(2, '0')}:59)`
+            : selectedServiceShift === 'evening'
+                ? `Tarde / Noche (${String(serviceSplitHour).padStart(2, '0')}:00 - 05:59)`
+                : 'Jornada Completa (06:00 - 05:59)';
+        return `${dayInfo.full} · ${shiftName}`;
+    }, [selectedServiceDay, selectedServiceShift, serviceSplitHour, formatServiceDayLabel]);
+
+    // Precompute recent 10 days breakdown (morning vs evening) for instant 1-click access
+    const recentServiceSummaries = useMemo(() => {
+        const days = [];
+        const base = new Date();
+        for (let i = 0; i < 10; i++) {
+            const dt = new Date(base);
+            dt.setDate(base.getDate() - i);
+            const dateStr = getLocalDateKey(dt);
+            const mBounds = getServiceBounds(dateStr, 'morning', serviceSplitHour);
+            const eBounds = getServiceBounds(dateStr, 'evening', serviceSplitHour);
+
+            let morningRev = 0, morningCount = 0;
+            let eveningRev = 0, eveningCount = 0;
+
+            (salesHistory || []).forEach(s => {
+                const sd = new Date(s.date);
+                if (sd >= mBounds.start && sd <= mBounds.end) {
+                    morningRev += parseFloat(s.total || s.total_amount || 0) || 0;
+                    morningCount += 1;
+                } else if (sd >= eBounds.start && sd <= eBounds.end) {
+                    eveningRev += parseFloat(s.total || s.total_amount || 0) || 0;
+                    eveningCount += 1;
+                }
+            });
+
+            const labels = formatServiceDayLabel(dateStr);
+            days.push({
+                dateStr,
+                shortLabel: labels.short,
+                fullLabel: labels.full,
+                dayShort: labels.dayShort,
+                morningRev,
+                morningCount,
+                eveningRev,
+                eveningCount,
+                totalRev: morningRev + eveningRev,
+                totalCount: morningCount + eveningCount
+            });
+        }
+        return days;
+    }, [salesHistory, serviceSplitHour, getLocalDateKey, getServiceBounds, formatServiceDayLabel]);
+
+    // Selected day's morning/evening summary (works even for older dates picked in the date picker)
+    const activeDayServiceBreakdown = useMemo(() => {
+        const existing = recentServiceSummaries.find(d => d.dateStr === selectedServiceDay);
+        if (existing) return existing;
+        const mBounds = getServiceBounds(selectedServiceDay, 'morning', serviceSplitHour);
+        const eBounds = getServiceBounds(selectedServiceDay, 'evening', serviceSplitHour);
+        let morningRev = 0, morningCount = 0, eveningRev = 0, eveningCount = 0;
+        (salesHistory || []).forEach(s => {
+            const sd = new Date(s.date);
+            if (sd >= mBounds.start && sd <= mBounds.end) {
+                morningRev += parseFloat(s.total || s.total_amount || 0) || 0;
+                morningCount += 1;
+            } else if (sd >= eBounds.start && sd <= eBounds.end) {
+                eveningRev += parseFloat(s.total || s.total_amount || 0) || 0;
+                eveningCount += 1;
+            }
+        });
+        const labels = formatServiceDayLabel(selectedServiceDay);
+        return {
+            dateStr: selectedServiceDay,
+            shortLabel: labels.short,
+            fullLabel: labels.full,
+            dayShort: labels.dayShort,
+            morningRev, morningCount, eveningRev, eveningCount,
+            totalRev: morningRev + eveningRev,
+            totalCount: morningCount + eveningCount
+        };
+    }, [recentServiceSummaries, selectedServiceDay, salesHistory, serviceSplitHour, getServiceBounds, formatServiceDayLabel]);
+
+    // Recent active services list (chips like "Sáb 19 · Tarde", "Sáb 19 · Mañana", "Vie 18 · Tarde")
+    const recentActiveServices = useMemo(() => {
+        const chips = [];
+        recentServiceSummaries.forEach(day => {
+            if (day.eveningCount > 0) {
+                chips.push({
+                    key: `${day.dateStr}-evening`,
+                    dateStr: day.dateStr,
+                    shift: 'evening',
+                    title: `${day.dayShort} · Tarde`,
+                    revenue: day.eveningRev,
+                    count: day.eveningCount
+                });
+            }
+            if (day.morningCount > 0) {
+                chips.push({
+                    key: `${day.dateStr}-morning`,
+                    dateStr: day.dateStr,
+                    shift: 'morning',
+                    title: `${day.dayShort} · Mañana`,
+                    revenue: day.morningRev,
+                    count: day.morningCount
+                });
+            }
+        });
+        return chips.slice(0, 8);
+    }, [recentServiceSummaries]);
+
+    const handleSelectQuickService = (dateStr, shift) => {
+        setSelectedServiceDay(dateStr);
+        setSelectedServiceShift(shift);
+        setDateRange('quick_service');
+    };
 
     // Products Sold Sorting & Filtering
     const [productSortField, setProductSortField] = useState('sold'); // sold | revenue | profit | name
@@ -154,6 +344,21 @@ const Analytics = () => {
         let start = new Date();
         let end = new Date();
 
+        if (unit === 'quick_service') {
+            const [y, m, d] = (selectedServiceDay || getLocalDateKey()).split('-').map(Number);
+            const targetDate = new Date(y, (m || 1) - 1, d || 1);
+            if (offset > 0) {
+                // Compare with the exact same service 7 days earlier (e.g. this Friday evening vs last Friday evening)
+                targetDate.setDate(targetDate.getDate() - (offset * 7));
+            }
+            const targetKey = getLocalDateKey(targetDate);
+            const bounds = getServiceBounds(targetKey, selectedServiceShift, serviceSplitHour);
+            return salesHistory.filter(s => {
+                const sd = new Date(s.date);
+                return sd >= bounds.start && sd <= bounds.end;
+            });
+        }
+
         if (unit === 'shift') {
             // "Jornada Actual" - since the last Z-report
             if (cashCloses && cashCloses.length > 0) {
@@ -215,7 +420,7 @@ const Analytics = () => {
             
             return matchesDate && matchesHour;
         });
-    }, [salesHistory, startDate, endDate, cashCloses, startHour, endHour]);
+    }, [salesHistory, startDate, endDate, cashCloses, startHour, endHour, selectedServiceDay, selectedServiceShift, serviceSplitHour, getLocalDateKey, getServiceBounds]);
 
     const handleDeleteSale = async (id) => {
         if (confirm("¿Estás seguro de que quieres borrar esta venta? Esta acción no se puede deshacer.")) {
@@ -275,15 +480,24 @@ const Analytics = () => {
     }, [dateRange, startDate, endDate]);
 
     const handlePrintReport = () => {
-        const periodLabel = dateRange === 'shift' ? 'Turno Actual' : 
+        const periodLabel = dateRange === 'quick_service' ? `Servicio ${formatServiceDayLabel(selectedServiceDay).full}` :
+                          dateRange === 'shift' ? 'Turno Actual' : 
                           dateRange === 'today' ? 'Hoy' : 
                           dateRange === 'yesterday' ? 'Ayer' : 
                           dateRange === 'service' ? 'Servicio de Bar' : 
                           dateRange === 'custom' ? `Personalizado (${startDate})` : 'Reporte General';
         
+        const periodHours = dateRange === 'quick_service'
+            ? (selectedServiceShift === 'morning'
+                ? `Mañana (06:00 - ${String(serviceSplitHour - 1).padStart(2, '0')}:59)`
+                : selectedServiceShift === 'evening'
+                    ? `Tarde/Noche (${String(serviceSplitHour).padStart(2, '0')}:00 - 05:59)`
+                    : 'Jornada Completa (06:00 - 05:59)')
+            : (isSingleDay ? `${startHour.toString().padStart(2, '0')}:00 - ${endHour.toString().padStart(2, '0')}:59` : 'Día Completo');
+
         const periodInfo = {
             label: periodLabel,
-            hours: isSingleDay ? `${startHour.toString().padStart(2, '0')}:00 - ${endHour.toString().padStart(2, '0')}:59` : 'Día Completo'
+            hours: periodHours
         };
 
         import('../utils/printHelpers').then(module => {
@@ -292,15 +506,24 @@ const Analytics = () => {
     };
 
     const handlePrintTicketReport = () => {
-        const periodLabel = dateRange === 'shift' ? 'Turno Actual' : 
+        const periodLabel = dateRange === 'quick_service' ? `Servicio ${formatServiceDayLabel(selectedServiceDay).full}` :
+                          dateRange === 'shift' ? 'Turno Actual' : 
                           dateRange === 'today' ? 'Hoy' : 
                           dateRange === 'yesterday' ? 'Ayer' : 
                           dateRange === 'service' ? 'Servicio de Bar' : 
                           dateRange === 'custom' ? `Personalizado` : 'Reporte General';
         
+        const periodHours = dateRange === 'quick_service'
+            ? (selectedServiceShift === 'morning'
+                ? `Mañana (06:00 - ${String(serviceSplitHour - 1).padStart(2, '0')}:59)`
+                : selectedServiceShift === 'evening'
+                    ? `Tarde/Noche (${String(serviceSplitHour).padStart(2, '0')}:00 - 05:59)`
+                    : 'Jornada Completa')
+            : (isSingleDay ? `${startHour.toString().padStart(2, '0')}:00 - ${endHour.toString().padStart(2, '0')}:59` : 'Día Completo');
+
         const periodInfo = {
             label: periodLabel,
-            hours: isSingleDay ? `${startHour.toString().padStart(2, '0')}:00 - ${endHour.toString().padStart(2, '0')}:59` : 'Día Completo'
+            hours: periodHours
         };
 
         import('../utils/printHelpers').then(module => {
@@ -317,6 +540,7 @@ const Analytics = () => {
             const productCost = sales.reduce((acc, s) => {
                 if (!s.items || !Array.isArray(s.items)) return acc;
                 return acc + s.items.reduce((itemAcc, item) => {
+                    if (item.category === 'Pagos' || item.id === 'mixed-payment-part' || item.isNote) return itemAcc;
                     const cost = item.isWine ? (item.purchasePrice || 0) : getProductCost(item.id);
                     return itemAcc + (cost * (item.quantity || 1));
                 }, 0);
@@ -337,9 +561,21 @@ const Analytics = () => {
             start.setHours(0, 0, 0, 0);
             end.setHours(23, 59, 59, 999);
 
-            if (unit === 'today') {
+            if (unit === 'quick_service') {
+                const [y, m, d] = (selectedServiceDay || getLocalDateKey()).split('-').map(Number);
+                start = new Date(y, (m || 1) - 1, (d || 1) - (offset * 7), 0, 0, 0, 0);
+                end = new Date(y, (m || 1) - 1, (d || 1) - (offset * 7), 23, 59, 59, 999);
+            } else if (unit === 'yesterday') {
+                start.setDate(now.getDate() - 1 - offset);
+                end.setDate(now.getDate() - 1 - offset);
+            } else if (unit === 'today') {
                 start.setDate(now.getDate() - offset);
                 end.setDate(now.getDate() - offset);
+            } else if (unit === 'custom') {
+                start = new Date(startDate);
+                start.setHours(0, 0, 0, 0);
+                end = new Date(endDate);
+                end.setHours(23, 59, 59, 999);
             } else if (unit === 'week') {
                 start.setDate(now.getDate() - 7 - (offset * 7));
                 end.setDate(now.getDate() - (offset * 7));
@@ -408,8 +644,9 @@ const Analytics = () => {
         const diningTicketCount = diningSales.length;
         const drinksTicketCount = drinksSales.length;
 
-        // Diners: only dining tables count comensales
-        const diningDiners = diningSales.reduce((acc, s) => acc + (parseInt(s.diners) || 1), 0);
+        // Diners: only dining tables count comensales (respect explicit 0 on secondary mixed-payment parts)
+        const getSafeDiners = (s) => (s.diners === 0 || s.diners === '0') ? 0 : (parseInt(s.diners) || 1);
+        const diningDiners = diningSales.reduce((acc, s) => acc + getSafeDiners(s), 0);
         const diningAvgTicket = diningTicketCount > 0 ? diningRevenue / diningTicketCount : 0;
         const diningAvgPerDiner = diningDiners > 0 ? diningRevenue / diningDiners : 0;
         const drinksAvgTicket = drinksTicketCount > 0 ? drinksRevenue / drinksTicketCount : 0;
@@ -419,7 +656,7 @@ const Analytics = () => {
         const prevDrinksSales = comparisonSales.filter(s => isDrinksOnlySale(s));
         const prevDiningRevenue = prevDiningSales.reduce((acc, s) => acc + (parseFloat(s.total || s.total_amount) || 0), 0);
         const prevDiningTicketCount = prevDiningSales.length;
-        const prevDiningDiners = prevDiningSales.reduce((acc, s) => acc + (parseInt(s.diners) || 1), 0);
+        const prevDiningDiners = prevDiningSales.reduce((acc, s) => acc + getSafeDiners(s), 0);
         const prevDiningAvgTicket = prevDiningTicketCount > 0 ? prevDiningRevenue / prevDiningTicketCount : 0;
         const prevDiningAvgPerDiner = prevDiningDiners > 0 ? prevDiningRevenue / prevDiningDiners : 0;
 
@@ -428,8 +665,8 @@ const Analytics = () => {
         const diningAvgPerDinerChange = prevDiningAvgPerDiner > 0 ? ((diningAvgPerDiner - prevDiningAvgPerDiner) / prevDiningAvgPerDiner) * 100 : 0;
 
         // Global Diners Stats
-        const totalDiners = filteredSales.reduce((acc, s) => acc + (isDrinksOnlySale(s) ? 0 : (parseInt(s.diners) || 1)), 0);
-        const prevTotalDiners = comparisonSales.reduce((acc, s) => acc + (isDrinksOnlySale(s) ? 0 : (parseInt(s.diners) || 1)), 0);
+        const totalDiners = filteredSales.reduce((acc, s) => acc + (isDrinksOnlySale(s) ? 0 : getSafeDiners(s)), 0);
+        const prevTotalDiners = comparisonSales.reduce((acc, s) => acc + (isDrinksOnlySale(s) ? 0 : getSafeDiners(s)), 0);
         const dinersChange = prevTotalDiners > 0 ? ((totalDiners - prevTotalDiners) / prevTotalDiners) * 100 : 0;
 
         const avgPerDiner = totalDiners > 0 ? totalRevenue / totalDiners : 0;
@@ -458,7 +695,7 @@ const Analytics = () => {
             diningAvgPerDiner, prevDiningAvgPerDiner, diningAvgPerDinerChange, diningDinersChange,
             drinksAvgTicket
         };
-    }, [filteredSales, comparisonSales, expenses, getProductCost, dateRange]);
+    }, [filteredSales, comparisonSales, expenses, getProductCost, dateRange, selectedServiceDay, startDate, endDate, getLocalDateKey]);
 
     const categoryStats = useMemo(() => {
         const stats = {
@@ -471,6 +708,7 @@ const Analytics = () => {
         filteredSales.forEach(sale => {
             const items = typeof sale.items === 'string' ? JSON.parse(sale.items || '[]') : (sale.items || []);
             items.forEach(item => {
+                if (item.category === 'Pagos' || item.id === 'mixed-payment-part' || item.isNote) return;
                 let cat = 'Otros';
                 const lowerCat = String(item.category || '').toLowerCase();
                 const lowerName = String(item.name || '').toLowerCase();
@@ -527,7 +765,7 @@ const Analytics = () => {
         filteredSales.forEach(sale => {
             const items = typeof sale.items === 'string' ? JSON.parse(sale.items || '[]') : (sale.items || []);
             items.forEach(item => {
-                if (!item.id) return;
+                if (!item.id || item.category === 'Pagos' || item.id === 'mixed-payment-part' || item.isNote) return;
                 if (!productMap[item.id]) {
                     productMap[item.id] = {
                         id: item.id,
@@ -1062,7 +1300,9 @@ const Analytics = () => {
                             {activeSection === 'staff_expenses' && 'Gastos de Personal'}
                         </h1>
                         <p style={{ color: colors.textMuted, marginTop: '0.35rem', fontSize: '1rem', fontWeight: '500' }}>
-                           {dateRange === 'shift' ? '✨ Jornada Actual (Desde último cierre)' : dateRange === 'service' ? '🚀 Servicio Activo/Registrado' : `Periodo: ${dateRange === 'today' ? 'Hoy' : dateRange === 'yesterday' ? 'Ayer' : dateRange === 'week' ? 'Semana' : dateRange === 'month' ? 'Mes' : dateRange === 'all' ? 'Todo' : 'Personalizado'}`}
+                           {dateRange === 'quick_service'
+                               ? `${selectedServiceShift === 'morning' ? '☀️' : selectedServiceShift === 'evening' ? '🌙' : '📅'} Servicio: ${selectedServiceLabel}`
+                               : dateRange === 'shift' ? '✨ Jornada Actual (Desde último cierre)' : dateRange === 'service' ? '🚀 Servicio Activo/Registrado' : `Periodo: ${dateRange === 'today' ? 'Hoy' : dateRange === 'yesterday' ? 'Ayer' : dateRange === 'week' ? 'Semana' : dateRange === 'month' ? 'Mes' : dateRange === 'all' ? 'Todo' : 'Personalizado'}`}
                         </p>
                     </div>
 
@@ -1228,6 +1468,278 @@ const Analytics = () => {
                         )}
                     </div>
                 </header>
+
+                {/* --- QUICK SERVICE REVIEW BAR (Viernes Tarde, Sábado Mañana, etc.) --- */}
+                {['dashboard', 'daily_control', 'sales', 'products', 'menu', 'cash'].includes(activeSection) && (
+                    <div style={{
+                        marginBottom: '1.75rem',
+                        background: colors.surface,
+                        borderRadius: '20px',
+                        padding: isMobile ? '1rem' : '1.25rem 1.5rem',
+                        border: dateRange === 'quick_service' ? `2px solid ${colors.primary}` : `1px solid ${colors.border}`,
+                        boxShadow: dateRange === 'quick_service' ? '0 8px 24px rgba(79, 70, 229, 0.12)' : '0 4px 12px rgba(0,0,0,0.03)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '1rem'
+                    }}>
+                        {/* Top Row: Title + Split Hour selector */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <span style={{
+                                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                                    width: '30px', height: '30px', borderRadius: '10px',
+                                    background: 'rgba(79, 70, 229, 0.12)', color: colors.primary
+                                }}>
+                                    <Zap size={16} />
+                                </span>
+                                <span style={{ fontWeight: '900', fontSize: '0.95rem', color: colors.text }}>
+                                    Revisión Rápida de Servicios
+                                </span>
+                                {dateRange === 'quick_service' && (
+                                    <span style={{
+                                        background: colors.primary, color: 'white',
+                                        padding: '0.2rem 0.65rem', borderRadius: '20px',
+                                        fontSize: '0.75rem', fontWeight: '800'
+                                    }}>
+                                        {selectedServiceShift === 'morning' ? '☀️' : selectedServiceShift === 'evening' ? '🌙' : '📅'} {selectedServiceLabel}
+                                    </span>
+                                )}
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', color: colors.textMuted, fontWeight: '700' }}>
+                                <Clock size={14} />
+                                <span>Corte Mañana/Tarde:</span>
+                                <select
+                                    value={serviceSplitHour}
+                                    onChange={(e) => setServiceSplitHour(parseInt(e.target.value, 10))}
+                                    style={{
+                                        padding: '0.25rem 0.5rem', borderRadius: '8px',
+                                        border: `1px solid ${colors.border}`, background: '#f8fafc',
+                                        color: colors.primary, fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer', outline: 'none'
+                                    }}
+                                    title="Hora en la que termina el turno de comidas y empieza el de tarde/noche"
+                                >
+                                    {[16, 17, 18, 19, 20].map(h => (
+                                        <option key={h} value={h}>{h}:00h</option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
+                        {/* 1-Click Recent Services Chips (Only shifts with recorded sales) */}
+                        {recentActiveServices.length > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', overflowX: 'auto', paddingBottom: '0.25rem' }}>
+                                <span style={{ fontSize: '0.75rem', fontWeight: '800', color: colors.textMuted, whiteSpace: 'nowrap' }}>
+                                    Últimos servicios:
+                                </span>
+                                {recentActiveServices.map(srv => {
+                                    const isActiveChip = dateRange === 'quick_service' && selectedServiceDay === srv.dateStr && selectedServiceShift === srv.shift;
+                                    const isMorning = srv.shift === 'morning';
+                                    return (
+                                        <button
+                                            key={srv.key}
+                                            onClick={() => handleSelectQuickService(srv.dateStr, srv.shift)}
+                                            style={{
+                                                display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+                                                padding: '0.45rem 0.85rem', borderRadius: '12px',
+                                                border: isActiveChip
+                                                    ? `2px solid ${isMorning ? '#d97706' : '#4f46e5'}`
+                                                    : `1px solid ${colors.border}`,
+                                                background: isActiveChip
+                                                    ? (isMorning ? 'linear-gradient(135deg, #f59e0b, #d97706)' : 'linear-gradient(135deg, #4f46e5, #6366f1)')
+                                                    : (isMorning ? 'rgba(245, 158, 11, 0.08)' : 'rgba(79, 70, 229, 0.07)'),
+                                                color: isActiveChip ? 'white' : colors.text,
+                                                cursor: 'pointer', whiteSpace: 'nowrap',
+                                                fontSize: '0.8rem', fontWeight: '800', transition: 'all 0.2s',
+                                                boxShadow: isActiveChip ? '0 4px 12px rgba(79, 70, 229, 0.25)' : 'none'
+                                            }}
+                                        >
+                                            <span>{isMorning ? '☀️' : '🌙'}</span>
+                                            <span>{srv.title}</span>
+                                            <span style={{
+                                                padding: '0.1rem 0.45rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '900',
+                                                background: isActiveChip ? 'rgba(255,255,255,0.22)' : 'white',
+                                                color: isActiveChip ? 'white' : (isMorning ? '#b45309' : colors.primary)
+                                            }}>
+                                                {srv.revenue.toFixed(0)}€ · {srv.count}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {/* Day Strip + Morning / Evening / Full Shift Selector */}
+                        <div style={{
+                            display: 'flex', flexDirection: 'column', gap: '0.75rem',
+                            paddingTop: '0.5rem', borderTop: `1px dashed ${colors.border}`
+                        }}>
+                            {/* Last 7 days + custom date picker */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                {recentServiceSummaries.slice(0, 7).map(day => {
+                                    const isDaySelected = dateRange === 'quick_service' && selectedServiceDay === day.dateStr;
+                                    return (
+                                        <button
+                                            key={day.dateStr}
+                                            onClick={() => {
+                                                // Auto-pick the shift that has sales if current shift is empty
+                                                let nextShift = selectedServiceShift;
+                                                if (nextShift === 'morning' && day.morningCount === 0 && day.eveningCount > 0) nextShift = 'evening';
+                                                else if (nextShift === 'evening' && day.eveningCount === 0 && day.morningCount > 0) nextShift = 'morning';
+                                                handleSelectQuickService(day.dateStr, nextShift);
+                                            }}
+                                            style={{
+                                                padding: '0.45rem 0.75rem',
+                                                borderRadius: '10px',
+                                                border: isDaySelected ? `2px solid ${colors.primary}` : `1px solid ${colors.border}`,
+                                                background: isDaySelected ? 'rgba(79, 70, 229, 0.12)' : (day.totalCount > 0 ? '#f8fafc' : 'transparent'),
+                                                color: isDaySelected ? colors.primary : (day.totalCount > 0 ? colors.text : colors.textMuted),
+                                                fontWeight: isDaySelected ? '900' : '700',
+                                                fontSize: '0.78rem',
+                                                cursor: 'pointer',
+                                                display: 'flex', alignItems: 'center', gap: '0.35rem',
+                                                transition: 'all 0.15s'
+                                            }}
+                                        >
+                                            <span>{day.shortLabel}</span>
+                                            {day.totalRev > 0 && (
+                                                <span style={{
+                                                    fontSize: '0.7rem', fontWeight: '800',
+                                                    color: isDaySelected ? colors.primary : colors.success
+                                                }}>
+                                                    {day.totalRev.toFixed(0)}€
+                                                </span>
+                                            )}
+                                        </button>
+                                    );
+                                })}
+
+                                {/* Any other date input */}
+                                <div style={{
+                                    display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
+                                    padding: '0.35rem 0.65rem', borderRadius: '10px',
+                                    border: `1px solid ${colors.border}`, background: '#f8fafc'
+                                }}>
+                                    <Calendar size={14} color={colors.textMuted} />
+                                    <input
+                                        type="date"
+                                        value={selectedServiceDay}
+                                        onChange={(e) => {
+                                            if (e.target.value) {
+                                                handleSelectQuickService(e.target.value, selectedServiceShift);
+                                            }
+                                        }}
+                                        style={{
+                                            border: 'none', background: 'transparent', outline: 'none',
+                                            fontSize: '0.78rem', fontWeight: '700', color: colors.text, cursor: 'pointer'
+                                        }}
+                                        title="Elegir cualquier otra fecha para revisar sus servicios"
+                                    />
+                                </div>
+                            </div>
+
+                            {/* 3 Shift Buttons for the chosen day */}
+                            <div style={{
+                                display: 'grid',
+                                gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, 1fr)',
+                                gap: '0.65rem'
+                            }}>
+                                <button
+                                    onClick={() => handleSelectQuickService(selectedServiceDay, 'morning')}
+                                    style={{
+                                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                        padding: '0.7rem 1rem', borderRadius: '14px', cursor: 'pointer',
+                                        border: (dateRange === 'quick_service' && selectedServiceShift === 'morning')
+                                            ? '2px solid #d97706'
+                                            : `1px solid ${colors.border}`,
+                                        background: (dateRange === 'quick_service' && selectedServiceShift === 'morning')
+                                            ? 'linear-gradient(135deg, #f59e0b, #d97706)'
+                                            : '#fffbeb',
+                                        color: (dateRange === 'quick_service' && selectedServiceShift === 'morning') ? 'white' : '#92400e',
+                                        transition: 'all 0.2s', textAlign: 'left'
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Sun size={18} />
+                                        <div>
+                                            <div style={{ fontWeight: '900', fontSize: '0.85rem' }}>
+                                                Mañana / Comidas
+                                            </div>
+                                            <div style={{ fontSize: '0.7rem', opacity: 0.85 }}>
+                                                06:00 - {String(serviceSplitHour - 1).padStart(2, '0')}:59 · {activeDayServiceBreakdown.morningCount} tkts
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div style={{ fontWeight: '900', fontSize: '1.05rem' }}>
+                                        {activeDayServiceBreakdown.morningRev.toFixed(2)}€
+                                    </div>
+                                </button>
+
+                                <button
+                                    onClick={() => handleSelectQuickService(selectedServiceDay, 'evening')}
+                                    style={{
+                                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                        padding: '0.7rem 1rem', borderRadius: '14px', cursor: 'pointer',
+                                        border: (dateRange === 'quick_service' && selectedServiceShift === 'evening')
+                                            ? '2px solid #4f46e5'
+                                            : `1px solid ${colors.border}`,
+                                        background: (dateRange === 'quick_service' && selectedServiceShift === 'evening')
+                                            ? 'linear-gradient(135deg, #4f46e5, #3730a3)'
+                                            : '#eef2ff',
+                                        color: (dateRange === 'quick_service' && selectedServiceShift === 'evening') ? 'white' : '#312e81',
+                                        transition: 'all 0.2s', textAlign: 'left'
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Moon size={18} />
+                                        <div>
+                                            <div style={{ fontWeight: '900', fontSize: '0.85rem' }}>
+                                                Tarde / Noche
+                                            </div>
+                                            <div style={{ fontSize: '0.7rem', opacity: 0.85 }}>
+                                                {String(serviceSplitHour).padStart(2, '0')}:00 - 05:59 · {activeDayServiceBreakdown.eveningCount} tkts
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div style={{ fontWeight: '900', fontSize: '1.05rem' }}>
+                                        {activeDayServiceBreakdown.eveningRev.toFixed(2)}€
+                                    </div>
+                                </button>
+
+                                <button
+                                    onClick={() => handleSelectQuickService(selectedServiceDay, 'full')}
+                                    style={{
+                                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                                        padding: '0.7rem 1rem', borderRadius: '14px', cursor: 'pointer',
+                                        border: (dateRange === 'quick_service' && selectedServiceShift === 'full')
+                                            ? '2px solid #059669'
+                                            : `1px solid ${colors.border}`,
+                                        background: (dateRange === 'quick_service' && selectedServiceShift === 'full')
+                                            ? 'linear-gradient(135deg, #10b981, #059669)'
+                                            : '#ecfdf5',
+                                        color: (dateRange === 'quick_service' && selectedServiceShift === 'full') ? 'white' : '#065f46',
+                                        transition: 'all 0.2s', textAlign: 'left'
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Calendar size={18} />
+                                        <div>
+                                            <div style={{ fontWeight: '900', fontSize: '0.85rem' }}>
+                                                Jornada Completa
+                                            </div>
+                                            <div style={{ fontSize: '0.7rem', opacity: 0.85 }}>
+                                                {activeDayServiceBreakdown.dayShort} (06:00 - 05:59) · {activeDayServiceBreakdown.totalCount} tkts
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div style={{ fontWeight: '900', fontSize: '1.05rem' }}>
+                                        {activeDayServiceBreakdown.totalRev.toFixed(2)}€
+                                    </div>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 {/* --- DASHBOARD VIEW --- */}
                 {activeSection === 'dashboard' && (

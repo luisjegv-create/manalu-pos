@@ -23,10 +23,12 @@ const PaymentModal = ({
     setCustomerTaxData,
     handleCloseTable,
     handleCloseTableMixed,
+    onCloseMixed,
     onOpenSplitModal,
     tablePaidAmount = 0,
     isClosing = false
 }) => {
+    const mixedCheckoutHandler = handleCloseTableMixed || onCloseMixed;
     const [paymentMode, setPaymentMode] = useState('standard'); // 'standard', 'mixed'
     const [amountReceived, setAmountReceived] = useState('');
     const [cardTips, setCardTips] = useState('');
@@ -52,47 +54,66 @@ const PaymentModal = ({
     const discountAmount = isInvitation ? pendingTotal : (pendingTotal * discountPercent / 100);
     const finalTotal = Math.max(0, pendingTotal - discountAmount);
 
-    // Initialize mixed amounts when opening or switching to mixed mode
+    // Reset internal fields when modal opens
+    useEffect(() => {
+        if (isOpen) {
+            setPaymentMode('standard');
+            setAmountReceived('');
+            setCardTips('');
+            setMixedCash('');
+            setMixedCard('');
+            setMixedCashReceived('');
+        }
+    }, [isOpen]);
+
+    // Initialize mixed amounts when switching to mixed mode or when finalTotal changes
     useEffect(() => {
         if (paymentMode === 'mixed') {
-            const half = (finalTotal / 2).toFixed(2);
-            const remaining = (finalTotal - parseFloat(half)).toFixed(2);
-            setMixedCash(half);
-            setMixedCard(remaining);
+            const half = Math.round((finalTotal / 2) * 100) / 100;
+            const remaining = Math.round((finalTotal - half) * 100) / 100;
+            setMixedCash(half.toFixed(2));
+            setMixedCard(remaining.toFixed(2));
         }
     }, [paymentMode, finalTotal]);
 
     if (!isOpen) return null;
 
+    const parseAmount = (val) => {
+        if (val === '' || val === null || val === undefined) return 0;
+        const normalized = String(val).replace(',', '.');
+        const num = parseFloat(normalized);
+        return isNaN(num) ? 0 : num;
+    };
+
     // Handlers for mixed inputs
     const handleMixedCashChange = (val) => {
         setMixedCash(val);
-        const cashNum = parseFloat(val) || 0;
-        const diff = Math.max(0, finalTotal - cashNum);
+        const cashNumVal = parseAmount(val);
+        const diff = Math.max(0, Math.round((finalTotal - cashNumVal) * 100) / 100);
         setMixedCard(diff.toFixed(2));
     };
 
     const handleMixedCardChange = (val) => {
         setMixedCard(val);
-        const cardNum = parseFloat(val) || 0;
-        const diff = Math.max(0, finalTotal - cardNum);
+        const cardNumVal = parseAmount(val);
+        const diff = Math.max(0, Math.round((finalTotal - cardNumVal) * 100) / 100);
         setMixedCash(diff.toFixed(2));
     };
 
     const setQuickCash = (amount) => {
         const cashVal = Math.min(finalTotal, amount);
         setMixedCash(cashVal.toFixed(2));
-        setMixedCard(Math.max(0, finalTotal - cashVal).toFixed(2));
+        setMixedCard(Math.max(0, Math.round((finalTotal - cashVal) * 100) / 100).toFixed(2));
     };
 
-    const cashNum = parseFloat(mixedCash) || 0;
-    const cardNum = parseFloat(mixedCard) || 0;
-    const mixedSum = cashNum + cardNum;
-    const isMixedBalanced = Math.abs(mixedSum - finalTotal) < 0.01 && finalTotal > 0;
+    const cashNum = parseAmount(mixedCash);
+    const cardNum = parseAmount(mixedCard);
+    const mixedSum = Math.round((cashNum + cardNum) * 100) / 100;
+    const isMixedBalanced = Math.abs(mixedSum - finalTotal) < 0.02 && finalTotal > 0;
     const mixedDiff = (finalTotal - mixedSum);
 
-    const changeDueStandard = amountReceived ? Math.max(0, parseFloat(amountReceived) - finalTotal) : 0;
-    const changeDueMixed = mixedCashReceived ? Math.max(0, parseFloat(mixedCashReceived) - cashNum) : 0;
+    const changeDueStandard = amountReceived ? Math.max(0, parseAmount(amountReceived) - finalTotal) : 0;
+    const changeDueMixed = mixedCashReceived ? Math.max(0, parseAmount(mixedCashReceived) - cashNum) : 0;
 
     return (
         <div style={{
@@ -518,16 +539,13 @@ const PaymentModal = ({
                             boxShadow: isMixedBalanced ? '0 6px 20px rgba(139, 92, 246, 0.35)' : 'none'
                         }}
                         onClick={() => {
-                            if (!isMixedBalanced) return;
-                            handleCloseTableMixed(
-                                cashNum,
-                                cardNum,
-                                discountPercent,
-                                isInvitation,
-                                isFullInvoice ? customerTaxData : null,
-                                cardTips,
-                                mixedCashReceived
-                            );
+                            if (!isMixedBalanced || !mixedCheckoutHandler) return;
+                            mixedCheckoutHandler({
+                                cashAmount: cashNum,
+                                cardAmount: cardNum,
+                                cashReceived: parseAmount(mixedCashReceived),
+                                tips: parseAmount(cardTips)
+                            });
                         }}
                     >
                         <Coins size={22} />

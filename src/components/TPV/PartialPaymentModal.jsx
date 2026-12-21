@@ -21,6 +21,9 @@ const PartialPaymentModal = ({
     customerTaxData = { name: '', nif: '', address: '' },
     setCustomerTaxData,
     handleConfirmPartialPayment,
+    onSelectAllProducts,
+    onClearSelectedProducts,
+    isClosing = false,
     currentTable = null,
     tablePaidAmount = 0,
     pendingBalance = null
@@ -71,30 +74,63 @@ const PartialPaymentModal = ({
     const discountAmt = isInvitation ? totalToPay : (totalToPay * (parseFloat(discountPercent) || 0) / 100);
     const finalToPay = Math.max(0, Math.round((totalToPay - discountAmt) * 100) / 100);
 
+    // Reset internal modal inputs whenever opened
+    useEffect(() => {
+        if (isOpen) {
+            setCashReceived('');
+            setTipAmount('');
+            setIsAddingTip(false);
+            setCustomAmount('');
+            setCurrentDiner(1);
+        }
+    }, [isOpen]);
+
+    const parseAmount = (val) => {
+        if (val === '' || val === null || val === undefined) return 0;
+        const normalized = String(val).replace(',', '.');
+        const num = parseFloat(normalized);
+        return isNaN(num) ? 0 : num;
+    };
+
     // Auto-update mixed amounts when finalToPay changes or method is set to 'Mixto'
     useEffect(() => {
         if (paymentMethod === 'Mixto' && finalToPay > 0) {
             const half = Math.round((finalToPay / 2) * 100) / 100;
-            setMixtoCash(half.toString());
-            setMixtoCard((Math.round((finalToPay - half) * 100) / 100).toString());
+            setMixtoCash(half.toFixed(2));
+            setMixtoCard((Math.round((finalToPay - half) * 100) / 100).toFixed(2));
+        } else if (paymentMethod === 'Mixto' && finalToPay <= 0) {
+            setMixtoCash('');
+            setMixtoCard('');
         }
     }, [paymentMethod, finalToPay]);
 
     // Handle manual edit in mixed cash input
     const handleMixtoCashChange = (val) => {
         setMixtoCash(val);
-        const parsedCash = parseFloat(val) || 0;
+        const parsedCash = parseAmount(val);
         const remainder = Math.max(0, Math.round((finalToPay - parsedCash) * 100) / 100);
-        setMixtoCard(remainder.toString());
+        setMixtoCard(remainder.toFixed(2));
     };
 
     // Handle manual edit in mixed card input
     const handleMixtoCardChange = (val) => {
         setMixtoCard(val);
-        const parsedCard = parseFloat(val) || 0;
+        const parsedCard = parseAmount(val);
         const remainder = Math.max(0, Math.round((finalToPay - parsedCard) * 100) / 100);
-        setMixtoCash(remainder.toString());
+        setMixtoCash(remainder.toFixed(2));
     };
+
+    const setQuickMixtoCash = (amount) => {
+        const cashVal = Math.min(finalToPay, amount);
+        setMixtoCash(cashVal.toFixed(2));
+        setMixtoCard(Math.max(0, Math.round((finalToPay - cashVal) * 100) / 100).toFixed(2));
+    };
+
+    const mixtoCashNum = parseAmount(mixtoCash);
+    const mixtoCardNum = parseAmount(mixtoCard);
+    const mixtoSum = Math.round((mixtoCashNum + mixtoCardNum) * 100) / 100;
+    const mixtoDiff = finalToPay - mixtoSum;
+    const isMixtoBalanced = finalToPay > 0 && Math.abs(mixtoDiff) < 0.02;
 
     // Quick cash shortcuts
     const handleQuickCash = (amount) => {
@@ -111,22 +147,21 @@ const PartialPaymentModal = ({
 
     if (!isOpen) return null;
 
-    const handleConfirm = () => {
+    const handleConfirm = async () => {
+        if (isClosing) return;
         if (finalToPay <= 0) {
             alert('Por favor, selecciona productos o introduce un importe válido a cobrar.');
             return;
         }
 
         if (paymentMethod === 'Mixto') {
-            const cVal = parseFloat(mixtoCash) || 0;
-            const tVal = parseFloat(mixtoCard) || 0;
-            if (Math.abs((cVal + tVal) - finalToPay) > 0.05) {
-                alert(`La suma de Efectivo (${cVal.toFixed(2)}€) y Tarjeta (${tVal.toFixed(2)}€) debe coincidir con el total a cobrar (${finalToPay.toFixed(2)}€).`);
+            if (!isMixtoBalanced) {
+                alert(`La suma de Efectivo (${mixtoCashNum.toFixed(2)}€) y Tarjeta (${mixtoCardNum.toFixed(2)}€) debe coincidir con el total a cobrar (${finalToPay.toFixed(2)}€).`);
                 return;
             }
         }
 
-        const finalTip = isAddingTip ? (parseFloat(tipAmount) || 0) : 0;
+        const finalTip = isAddingTip ? (parseAmount(tipAmount) || 0) : 0;
 
         let dinerText = '';
         if (mode === 'equal') {
@@ -143,19 +178,18 @@ const PartialPaymentModal = ({
             totalToPay: finalToPay,
             rawAmount: totalToPay,
             tips: finalTip,
-            cashReceived: enteredCash > 0 ? enteredCash : (paymentMethod === 'Efectivo' ? finalToPay : 0),
+            cashReceived: enteredCash > 0 ? enteredCash : (paymentMethod === 'Efectivo' ? finalToPay : (paymentMethod === 'Mixto' ? mixtoCashNum : 0)),
             change: changeToReturn,
             mixedDetails: paymentMethod === 'Mixto' ? {
-                cashAmount: parseFloat(mixtoCash) || 0,
-                cardAmount: parseFloat(mixtoCard) || 0
+                cashAmount: mixtoCashNum,
+                cardAmount: mixtoCardNum
             } : null,
             dinerPartText: dinerText,
             dinerNumber: currentDiner,
             numPeople
         };
 
-        handleConfirmPartialPayment(payload);
-        onClose();
+        await handleConfirmPartialPayment(payload);
     };
 
     return (
@@ -319,7 +353,51 @@ const PartialPaymentModal = ({
                                 No hay productos pendientes en la comanda.
                             </div>
                         ) : (
-                            rawBill.map(item => {
+                            <>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
+                                <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                                    Marca los productos de este cobro:
+                                </span>
+                                <div style={{ display: 'flex', gap: '0.4rem' }}>
+                                    {onSelectAllProducts && (
+                                        <button
+                                            type="button"
+                                            onClick={onSelectAllProducts}
+                                            style={{
+                                                padding: '0.3rem 0.65rem',
+                                                borderRadius: '8px',
+                                                border: '1px solid #10b981',
+                                                background: 'rgba(16, 185, 129, 0.15)',
+                                                color: '#34d399',
+                                                fontSize: '0.75rem',
+                                                fontWeight: 'bold',
+                                                cursor: 'pointer'
+                                            }}
+                                        >
+                                            ✓ Seleccionar Todo ({totalOriginalBill.toFixed(2)}€)
+                                        </button>
+                                    )}
+                                    {onClearSelectedProducts && itemsToPay.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={onClearSelectedProducts}
+                                            style={{
+                                                padding: '0.3rem 0.65rem',
+                                                borderRadius: '8px',
+                                                border: '1px solid rgba(255,255,255,0.15)',
+                                                background: 'rgba(255,255,255,0.05)',
+                                                color: '#94a3b8',
+                                                fontSize: '0.75rem',
+                                                fontWeight: 'bold',
+                                                cursor: 'pointer'
+                                            }}
+                                        >
+                                            Limpiar
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                            {rawBill.map(item => {
                                 const selectedItem = (itemsToPay || []).find(i => i.uniqueId === item.uniqueId);
                                 const currentQty = selectedItem ? selectedItem.quantity : 0;
                                 const isSelected = currentQty > 0;
@@ -368,7 +446,8 @@ const PartialPaymentModal = ({
                                         </div>
                                     </div>
                                 );
-                            })
+                            })}
+                            </>
                         )
                     )}
 
@@ -547,7 +626,20 @@ const PartialPaymentModal = ({
                         </button>
                         <button
                             type="button"
-                            onClick={() => setPaymentMethod('Mixto')}
+                            onClick={() => {
+                                setPaymentMethod('Mixto');
+                                // Auto-select entire bill if in products mode and nothing selected yet so user can split cash+card immediately
+                                if (mode === 'products' && (!itemsToPay || itemsToPay.length === 0) && rawBill.length > 0) {
+                                    if (alreadyPaid > 0) {
+                                        setMode('custom');
+                                        setCustomAmount(currentPending.toFixed(2));
+                                    } else if (onSelectAllProducts) {
+                                        onSelectAllProducts();
+                                    }
+                                } else if (mode === 'custom' && (!customAmount || parseFloat(customAmount) <= 0) && currentPending > 0) {
+                                    setCustomAmount(currentPending.toFixed(2));
+                                }
+                            }}
                             style={{
                                 padding: '0.75rem',
                                 borderRadius: '10px',
@@ -584,30 +676,51 @@ const PartialPaymentModal = ({
                             gap: '0.75rem'
                         }}
                     >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
                             <span style={{ fontSize: '0.85rem', fontWeight: 'bold', color: '#fbbf24' }}>
                                 Desglose de este cobro ({finalToPay.toFixed(2)}€):
                             </span>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    const half = Math.round((finalToPay / 2) * 100) / 100;
-                                    setMixtoCash(half.toString());
-                                    setMixtoCard((Math.round((finalToPay - half) * 100) / 100).toString());
-                                }}
-                                style={{
-                                    background: 'rgba(245, 158, 11, 0.2)',
-                                    border: '1px solid #f59e0b',
-                                    color: '#fbbf24',
-                                    padding: '0.25rem 0.6rem',
-                                    borderRadius: '6px',
-                                    fontSize: '0.75rem',
-                                    cursor: 'pointer',
-                                    fontWeight: 'bold'
-                                }}
-                            >
-                                50% / 50%
-                            </button>
+                            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const half = Math.round((finalToPay / 2) * 100) / 100;
+                                        setMixtoCash(half.toFixed(2));
+                                        setMixtoCard((Math.round((finalToPay - half) * 100) / 100).toFixed(2));
+                                    }}
+                                    style={{
+                                        background: 'rgba(245, 158, 11, 0.2)',
+                                        border: '1px solid #f59e0b',
+                                        color: '#fbbf24',
+                                        padding: '0.25rem 0.6rem',
+                                        borderRadius: '6px',
+                                        fontSize: '0.75rem',
+                                        cursor: 'pointer',
+                                        fontWeight: 'bold'
+                                    }}
+                                >
+                                    50% / 50%
+                                </button>
+                                {[10, 20, 50].map(amt => (
+                                    <button
+                                        key={amt}
+                                        type="button"
+                                        onClick={() => setQuickMixtoCash(amt)}
+                                        style={{
+                                            background: 'rgba(255, 255, 255, 0.06)',
+                                            border: '1px solid rgba(255, 255, 255, 0.15)',
+                                            color: 'white',
+                                            padding: '0.25rem 0.5rem',
+                                            borderRadius: '6px',
+                                            fontSize: '0.75rem',
+                                            cursor: 'pointer',
+                                            fontWeight: 'bold'
+                                        }}
+                                    >
+                                        {amt}€ Ef
+                                    </button>
+                                ))}
+                            </div>
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
@@ -657,6 +770,31 @@ const PartialPaymentModal = ({
                                     }}
                                 />
                             </div>
+                        </div>
+
+                        {/* Balance indicator */}
+                        <div style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            padding: '0.45rem 0.7rem',
+                            borderRadius: '8px',
+                            background: isMixtoBalanced ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                            border: `1px solid ${isMixtoBalanced ? '#10b981' : '#ef4444'}`,
+                            fontSize: '0.78rem',
+                            fontWeight: 'bold'
+                        }}>
+                            <span style={{ color: isMixtoBalanced ? '#34d399' : '#f87171', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                {isMixtoBalanced ? <CheckCircle size={14} /> : <AlertCircle size={14} />}
+                                {finalToPay <= 0
+                                    ? 'Selecciona productos o importe arriba'
+                                    : isMixtoBalanced
+                                        ? 'Suma exacta al total a cobrar'
+                                        : `Descuadre: ${Math.abs(mixtoDiff).toFixed(2)}€ ${mixtoDiff > 0 ? 'faltan' : 'sobran'}`}
+                            </span>
+                            <span style={{ color: 'white' }}>
+                                {mixtoSum.toFixed(2)}€ / {finalToPay.toFixed(2)}€
+                            </span>
                         </div>
                     </motion.div>
                 )}
@@ -892,13 +1030,13 @@ const PartialPaymentModal = ({
                     <button
                         type="button"
                         onClick={handleConfirm}
-                        disabled={finalToPay <= 0}
+                        disabled={isClosing || finalToPay <= 0 || (paymentMethod === 'Mixto' && !isMixtoBalanced)}
                         style={{
                             width: '100%',
                             padding: '1.1rem',
                             borderRadius: '14px',
                             border: 'none',
-                            background: finalToPay <= 0
+                            background: (isClosing || finalToPay <= 0 || (paymentMethod === 'Mixto' && !isMixtoBalanced))
                                 ? '#475569'
                                 : paymentMethod === 'Mixto'
                                     ? 'linear-gradient(135deg, #d97706, #f59e0b)'
@@ -908,16 +1046,22 @@ const PartialPaymentModal = ({
                             color: 'white',
                             fontSize: '1.1rem',
                             fontWeight: '900',
-                            cursor: finalToPay <= 0 ? 'not-allowed' : 'pointer',
+                            cursor: (isClosing || finalToPay <= 0 || (paymentMethod === 'Mixto' && !isMixtoBalanced)) ? 'not-allowed' : 'pointer',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
                             gap: '0.6rem',
-                            boxShadow: finalToPay > 0 ? '0 8px 25px rgba(0,0,0,0.3)' : 'none',
+                            boxShadow: (!isClosing && finalToPay > 0) ? '0 8px 25px rgba(0,0,0,0.3)' : 'none',
                             transition: 'all 0.2s'
                         }}
                     >
-                        <span>CONFIRMAR COBRO ({paymentMethod.toUpperCase()})</span>
+                        <span>
+                            {isClosing
+                                ? 'PROCESANDO COBRO...'
+                                : paymentMethod === 'Mixto'
+                                    ? `CONFIRMAR MIXTO (${mixtoCashNum.toFixed(2)}€ Efec + ${mixtoCardNum.toFixed(2)}€ Tarj)`
+                                    : `CONFIRMAR COBRO (${paymentMethod.toUpperCase()})`}
+                        </span>
                         <ArrowRight size={20} />
                     </button>
                 </div>

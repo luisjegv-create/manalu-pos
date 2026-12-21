@@ -285,6 +285,7 @@ const BarTapas = () => {
         const method = isObjectCall ? methodOrOptions.method : methodOrOptions;
         const mode = isObjectCall ? methodOrOptions.mode : maybeMode;
         const totalToPay = isObjectCall ? methodOrOptions.totalToPay : maybeCustomAmountVal;
+        const rawAmountToPay = isObjectCall ? (methodOrOptions.rawAmount || methodOrOptions.totalToPay) : maybeCustomAmountVal;
         const tips = isObjectCall ? (methodOrOptions.tips || 0) : 0;
         const mixedDetails = isObjectCall ? methodOrOptions.mixedDetails : null;
         const cashReceived = isObjectCall ? (methodOrOptions.cashReceived || 0) : 0;
@@ -294,7 +295,7 @@ const BarTapas = () => {
         try {
             if (mode === 'products') {
                 itemsForTicket = partialPaymentModal.itemsToPay;
-                totalVal = calculateOrderTotal(itemsForTicket);
+                totalVal = totalToPay > 0 ? totalToPay : calculateOrderTotal(itemsForTicket);
                 saleData = await payPartialTable(
                     currentTable.id,
                     itemsForTicket,
@@ -311,12 +312,12 @@ const BarTapas = () => {
                     id: 'partial-payment',
                     uniqueId: `partial-${Date.now()}`,
                     name: `PAGO PARCIAL (${dinerPartText})`,
-                    price: totalVal,
+                    price: rawAmountToPay,
                     quantity: 1
                 }];
                 saleData = await payValuePartialTable(
                     currentTable.id,
-                    totalVal,
+                    rawAmountToPay,
                     method,
                     discountPercent,
                     isInvitation,
@@ -548,21 +549,30 @@ const BarTapas = () => {
         }
     };
 
-    const handleCloseTableMixed = async ({ cashAmount, cardAmount, cashReceived = 0, tips = 0 }) => {
+    const handleCloseTableMixed = async (argOrOptions, legacyCardAmount = 0, legacyDiscount = null, legacyInvitation = null, legacyCustomerData = null, legacyTips = 0, legacyCashReceived = 0) => {
         if (!currentTable || isClosing) return;
         setIsClosing(true);
 
+        const isObj = typeof argOrOptions === 'object' && argOrOptions !== null;
+        const cashAmount = parseFloat(isObj ? argOrOptions.cashAmount : argOrOptions) || 0;
+        const cardAmount = parseFloat(isObj ? argOrOptions.cardAmount : legacyCardAmount) || 0;
+        const cashReceived = parseFloat(isObj ? (argOrOptions.cashReceived || 0) : legacyCashReceived) || 0;
+        const tips = parseFloat(isObj ? (argOrOptions.tips || 0) : legacyTips) || 0;
+        const effDiscount = legacyDiscount !== null && !isObj ? legacyDiscount : discountPercent;
+        const effInvitation = legacyInvitation !== null && !isObj ? legacyInvitation : isInvitation;
+        const effCustomer = !isObj && legacyCustomerData ? legacyCustomerData : (isFullInvoice ? customerTaxData : null);
+
         try {
             const currentBill = [...bill];
-            const total = totalBill;
+            const total = cashAmount + cardAmount > 0 ? (cashAmount + cardAmount) : totalBill;
 
             const saleResult = await closeTableMixed(
                 currentTable.id,
                 cashAmount,
                 cardAmount,
-                discountPercent,
-                isInvitation,
-                isFullInvoice ? customerTaxData : null,
+                effDiscount,
+                effInvitation,
+                effCustomer,
                 tips
             );
 
@@ -583,10 +593,10 @@ const BarTapas = () => {
                     currentBill,
                     total,
                     restaurantInfo,
-                    discountPercent,
-                    isInvitation,
+                    effDiscount,
+                    effInvitation,
                     ticketNums || 'MIXTO',
-                    isFullInvoice ? customerTaxData : null,
+                    effCustomer,
                     null,
                     cashReceived,
                     tips,
@@ -1441,6 +1451,7 @@ const BarTapas = () => {
                 setCustomerTaxData={setCustomerTaxData}
                 removeProductFromBill={removeProductFromBill}
                 handleCloseTable={handleCloseTable}
+                handleCloseTableMixed={handleCloseTableMixed}
                 onCloseMixed={handleCloseTableMixed}
                 onOpenSplitModal={() => { setShowTicket(false); setPartialPaymentModal({ isOpen: true, itemsToPay: [] }); }}
                 tablePaidAmount={tablePaidAmounts[currentTable?.id] || 0}
@@ -1657,6 +1668,12 @@ const BarTapas = () => {
                 customerTaxData={customerTaxData}
                 setCustomerTaxData={setCustomerTaxData}
                 handleConfirmPartialPayment={handleConfirmPartialPayment}
+                onSelectAllProducts={() => {
+                    const selectable = (bill || []).filter(i => i.id !== 'payment-credit' && i.category !== 'Pagos');
+                    setPartialPaymentModal(prev => ({ ...prev, itemsToPay: selectable.map(i => ({ ...i })) }));
+                }}
+                onClearSelectedProducts={() => setPartialPaymentModal(prev => ({ ...prev, itemsToPay: [] }))}
+                isClosing={isClosing}
                 currentTable={currentTable}
                 tablePaidAmount={tablePaidAmounts[currentTable?.id] || 0}
                 pendingBalance={getTablePendingBalance(currentTable?.id)}
