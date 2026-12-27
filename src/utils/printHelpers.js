@@ -1,3 +1,5 @@
+import { sortBillItemsForCustomer } from './orderClassification';
+
 export const printKitchenTicket = (tableName, items, note = '', headerTitle = 'ORDEN COCINA') => {
     const printWindow = window.open('', '_blank', 'width=400,height=600');
 
@@ -411,6 +413,8 @@ export const printBillTicket = (tableName, items, total, companyInfo = {}, disco
     const baseTotal = finalTotal / (1 + taxRate);
     const taxAmount = finalTotal - baseTotal;
 
+    const sortedItems = sortBillItemsForCustomer(items);
+
     const htmlContent = `
         <!DOCTYPE html>
         <html>
@@ -529,7 +533,7 @@ export const printBillTicket = (tableName, items, total, companyInfo = {}, disco
                     <td class="name">Prod</td>
                     <td class="price">Tot</td>
                 </tr>
-                ${items.map(item => `
+                ${sortedItems.map(item => `
                     <tr class="item-row">
                         <td class="qty">${item.quantity}</td>
                         <td class="name">

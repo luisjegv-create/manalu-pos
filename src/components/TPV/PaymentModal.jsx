@@ -5,6 +5,7 @@ import {
     Scissors, Coins, Check, AlertTriangle
 } from 'lucide-react';
 import { printBillTicket } from '../../utils/printHelpers';
+import { sortBillItemsForCustomer } from '../../utils/orderClassification';
 
 const PaymentModal = ({
     isOpen,
@@ -46,8 +47,10 @@ const PaymentModal = ({
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
-    // Clean items (ignore dummy items)
-    const cleanBill = (bill || []).filter(i => i.id !== 'payment-credit' && i.category !== 'Pagos');
+    // Clean items (ignore dummy items) and sort for customer ticket display: 1 bebidas, 2 comidas, 3 postres, 4 cafés
+    const cleanBill = sortBillItemsForCustomer(
+        (bill || []).filter(i => i.id !== 'payment-credit' && i.category !== 'Pagos')
+    );
     const billItemsTotal = cleanBill.reduce((sum, i) => sum + (i.isInvitation ? 0 : (i.price * i.quantity)), 0);
     const pendingTotal = Math.max(0, billItemsTotal - (parseFloat(tablePaidAmount) || 0));
 
